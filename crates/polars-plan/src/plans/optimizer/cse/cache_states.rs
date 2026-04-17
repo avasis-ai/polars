@@ -1,8 +1,12 @@
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 
+use polars_utils::itertools::Itertools;
 use polars_utils::unique_id::UniqueId;
 
 use super::*;
+use crate::traversal::tree_traversal::tree_traversal;
+use crate::traversal::visitor::{FnVisitors, SubtreeVisit};
 
 fn get_upper_projections(
     parent: Node,
@@ -268,8 +272,42 @@ pub(super) fn set_cache_states(
                 for ((&child, cache), parents) in
                     v.children.iter().zip(v.cache_nodes).zip(v.parents)
                 {
+                    // Copy this subtree to ensure we don't affect other consumers of this cache.
+                    let new_child_node = tree_traversal(
+                        child,
+                        lp_arena,
+                        &mut vec![],
+                        &mut vec![],
+                        &mut FnVisitors::new(
+                            || child,
+                            |node, ir_arena: &mut Arena<IR>, edges| {
+                                ControlFlow::Continue(match ir_arena.get(node) {
+                                    IR::Cache { input, .. } => {
+                                        edges.inputs()[0] = *input;
+                                        SubtreeVisit::Skip
+                                    },
+                                    _ => SubtreeVisit::Visit,
+                                })
+                            },
+                            |node, ir_arena, edges| {
+                                let mut copy = ir_arena.get(node).clone();
+
+                                for (orig_input, copied_input) in
+                                    copy.inputs_mut().zip_eq(edges.inputs().iter().copied())
+                                {
+                                    *orig_input = copied_input
+                                }
+
+                                edges.outputs()[0] = ir_arena.add(copy);
+                                ControlFlow::<()>::Continue(())
+                            },
+                        ),
+                    )
+                    .continue_value()
+                    .unwrap();
+
                     // Remove the cache and assign the child the cache location.
-                    lp_arena.swap(child, cache);
+                    lp_arena.swap(cache, new_child_node);
 
                     // Restart predicate and projection pushdown from most top parent.
                     // This to ensure we continue the optimization where it was blocked initially.

@@ -3440,6 +3440,7 @@ dependencies = [
  "either",
  "futures",
  "hashbrown 0.16.1",
+ "indexmap",
  "libloading",
  "memmap2",
  "num-traits",
